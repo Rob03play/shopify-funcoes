@@ -1,0 +1,18 @@
+api_version = "2026-07"
+
+[[extensions]]
+name = "t:name"
+handle = "validar-carrinho-pix-cartao"
+type = "function"
+uid = "dbba78d6-a5f7-56be-cda9-e34e0105cab160fedc39"
+description = "t:description"
+
+  [[extensions.targeting]]
+  target = "cart.validations.generate.run"
+  input_query = "src/cart_validations_generate_run.graphql"
+  export = "cart_validations_generate_run"
+
+  [extensions.build]
+  command = "cargo build --target=wasm32-unknown-unknown --release"
+  path = "target/wasm32-unknown-unknown/release/validar-carrinho-pix-cartao.wasm"
+  watch = ["src/**/*.rs"]

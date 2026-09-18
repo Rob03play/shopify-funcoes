@@ -1,0 +1,150 @@
+#pix-promo-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.pix-promo-modal-box {
+  position: relative;
+  width: min(520px, 100%);
+  background: #fff;
+  color: #111;
+  border-radius: 14px;
+  padding: 30px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+  font-family: inherit;
+}
+
+.pix-promo-modal-box h2 {
+  margin: 0 35px 12px 0;
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.pix-promo-modal-box p {
+  margin: 0 0 24px;
+  line-height: 1.5;
+}
+
+.pix-promo-acoes {
+  display: grid;
+  gap: 10px;
+}
+
+.pix-promo-acoes button {
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pix-promo-pix {
+  border: 1px solid #111;
+  background: #111;
+  color: #fff;
+}
+
+.pix-promo-normal {
+  border: 1px solid #ccc;
+  background: #fff;
+  color: #111;
+}
+
+.pix-promo-fechar {
+  position: absolute;
+  top: 12px;
+  right: 15px;
+  border: 0;
+  background: transparent;
+  font-size: 28px;
+  cursor: pointer;
+  color: #555;
+}
+
+.pix-promo-buy-now {
+  width: 100%;
+  min-height: 47px;
+  margin-top: 10px;
+  border: 1px solid #111;
+  background: #111;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+
+.pix-promo-buy-now:hover {
+  opacity: 0.9;
+}
+/* PIXMAIS BUY NOW VISIBILITY FIX */
+.pix-promo-buy-now {
+  display: block !important;
+  width: 100% !important;
+  min-height: 48px !important;
+  margin-top: 12px !important;
+  padding: 0 20px !important;
+  background: #121212 !important;
+  color: #ffffff !important;
+  border: 0 !important;
+  cursor: pointer !important;
+  font: inherit !important;
+  font-size: 16px !important;
+  text-align: center !important;
+}
+
+
+
+/* ===== PIXMAIS: AJUSTE DE ESPACAMENTO DOS AVISOS ===== */
+
+.pix-promo-card-note{
+  display: block !important;
+  margin: 4px 0 0 0 !important;
+  padding: 0 !important;
+  line-height: 1.2 !important;
+}
+
+.card .price,
+.card-wrapper .price,
+.card-information .price,
+.card__information .price,
+.product-card-wrapper .price{
+  margin-bottom: 0 !important;
+}
+
+.card .price + .pix-promo-card-note,
+.card-wrapper .price + .pix-promo-card-note,
+.card-information .price + .pix-promo-card-note,
+.card__information .price + .pix-promo-card-note,
+.product-card-wrapper .price + .pix-promo-card-note{
+  margin-top: 4px !important;
+}
+
+.card .price__container,
+.card-wrapper .price__container,
+.card-information .price__container,
+.card__information .price__container,
+.product-card-wrapper .price__container{
+  margin-bottom: 0 !important;
+}
+
+.card .price__container + .pix-promo-card-note,
+.card-wrapper .price__container + .pix-promo-card-note,
+.card-information .price__container + .pix-promo-card-note,
+.card__information .price__container + .pix-promo-card-note,
+.product-card-wrapper .price__container + .pix-promo-card-note{
+  margin-top: 4px !important;
+}
+
+/* página de produto: manter perto do preço, mas sem grudar demais */
+.pix-promo-product-note{
+  display: block !important;
+  margin-top: 8px !important;
+  line-height: 1.25 !important;
+}

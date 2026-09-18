@@ -1,0 +1,12 @@
+query Input {
+  cart {
+    lines {
+      merchandise {
+        __typename
+        ... on ProductVariant {
+          title
+        }
+      }
+    }
+  }
+}

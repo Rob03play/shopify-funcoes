@@ -1,0 +1,46 @@
+query CartInput {
+  cart {
+    pixPromoMode: attribute(key: "pix_promo_mode") {
+      value
+    }
+
+    lines {
+      id
+      quantity
+
+      cost {
+        amountPerQuantity {
+          amount
+        }
+      }
+
+      merchandise {
+        __typename
+
+        ... on ProductVariant {
+          id
+
+          variantPixPrice: metafield(
+            namespace: "$app"
+            key: "pix_price_cents"
+          ) {
+            value
+          }
+
+          product {
+            pixPrice: metafield(
+              namespace: "$app"
+              key: "pix_price_cents"
+            ) {
+              value
+            }
+          }
+        }
+      }
+    }
+  }
+
+  discount {
+    discountClasses
+  }
+}

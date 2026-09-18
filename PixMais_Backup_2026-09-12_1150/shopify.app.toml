@@ -1,0 +1,41 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "237a7625237066375ec9aff2cd8c974d"
+name = "PixMais - Manoel Coelho"
+application_url = "https://pixmais-manoel-coelho.vercel.app"
+embedded = true
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "write_products,write_discounts,write_payment_customizations"
+
+[product.metafields.app.pix_price_cents]
+name = "Preço promocional Pix"
+description = "Preço promocional via Pix armazenado em centavos pelo app."
+type = "number_integer"
+
+[product.metafields.app.pix_promo_starts_at]
+name = "Início da promoção Pix"
+description = "Data e hora em que o preço promocional Pix começa."
+type = "date_time"
+
+[product.metafields.app.pix_promo_ends_at]
+name = "Fim da promoção Pix"
+description = "Data e hora em que o preço promocional Pix termina. Vazio significa sem prazo final."
+type = "date_time"
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+[auth]
+redirect_urls = [ "https://pixmais-manoel-coelho.vercel.app/auth/callback" ]
+
+[build]
+automatically_update_urls_on_dev = true

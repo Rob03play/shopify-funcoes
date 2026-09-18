@@ -1,0 +1,623 @@
+<div
+  id="pixmais-config"
+  hidden
+  data-config="{{ app.metafields.pixmais.config_v1.value | json | escape }}"
+  data-shop-date="{{ 'now' | date: '%Y-%m-%d' }}"
+></div>
+
+<script>
+  (() => {
+    const element = document.getElementById('pixmais-config');
+
+    try {
+      window.PixMaisConfig =
+        JSON.parse(element?.dataset.config || 'null') || {};
+    } catch {
+      window.PixMaisConfig = {};
+    }
+
+    window.PixMaisShopDate =
+      element?.dataset.shopDate || '';
+  })();
+</script>
+
+<script>
+window.__PIXMAIS_VITRINE_INLINE__ = true;
+(()=>{
+  const ROOT=window.Shopify?.routes?.root||"/";
+  const cache=new Map();
+  let timer;
+
+  async function j(url){
+    const r=await fetch(url,{cache:"no-store",headers:{Accept:"application/json"}});
+    if(!r.ok)throw new Error(`${url} respondeu ${r.status}`);
+    return r.json();
+  }
+
+  async function produto(handle){
+    if(cache.has(handle))return cache.get(handle);
+    const p=j(`${ROOT}products/${handle}.js`).catch(()=>null);
+    cache.set(handle,p);
+    return p;
+  }
+
+  function idn(v){const s=String(v||"");return s.includes("/")?s.slice(s.lastIndexOf("/")+1):s;}
+  function dia(v){return v?String(v).slice(0,10):"";}
+
+  function promocoes(productIds=[],variantIds=[]){
+    const ps=new Set(productIds.map(idn).filter(Boolean));
+    const vs=new Set(variantIds.map(idn).filter(Boolean));
+
+    if(!ps.size&&!vs.size)return[];
+
+    const hoje=window.PixMaisShopDate||new Date().toISOString().slice(0,10);
+    const cfg=window.PixMaisConfig||{};
+    const out=[];
+
+    const add=(x,p={})=>{
+      if(!x||Number(x.pixPriceCents)<=0)return;
+
+      const ini=dia(x.startsAt||p.startsAt);
+      const fim=dia(x.endsAt||p.endsAt);
+
+      if((ini&&hoje<ini)||(fim&&hoje>fim))return;
+
+      const tipo=x.targetType==="VARIANT"?"VARIANT":"PRODUCT";
+      const rid=idn(x.resourceId);
+      const pid=tipo==="VARIANT"?idn(x.parentProductId):rid;
+      const vid=tipo==="VARIANT"?rid:"";
+
+      if((pid&&ps.has(pid))||(vid&&vs.has(vid))){
+        out.push({
+          ...x,
+          targetType:tipo,
+          resourceId:rid,
+          productId:pid,
+          variantId:vid
+        });
+      }
+    };
+
+    (cfg.standalonePromotions||[]).forEach(x=>add(x));
+    (cfg.campaigns||[]).forEach(g=>(g.promotions||[]).forEach(x=>add(x,g)));
+
+    return out;
+  }
+
+  function ativa(lista,productId,variantId){
+    const p=String(productId||""),v=String(variantId||"");
+    return lista.find(x=>x.targetType==="VARIANT"&&String(x.variantId||x.resourceId)===v)||
+      lista.find(x=>x.targetType==="PRODUCT"&&String(x.productId||x.resourceId)===p)||null;
+  }
+
+  function moeda(cents){
+    const c=window.Shopify?.currency?.active||"BRL";
+    return new Intl.NumberFormat("pt-BR",{style:"currency",currency:c}).format(Number(cents||0)/100);
+  }
+
+  function texto(p){return `Pague apenas ${moeda(p.pixPriceCents)} no Pix`;}
+
+  function css(){
+    if(document.getElementById("pix-promo-vitrine-css"))return;
+    const s=document.createElement("style");
+    s.id="pix-promo-vitrine-css";
+    s.textContent=".pix-promo-price-note{display:block;margin-top:.45rem;font-weight:700;line-height:1.25}.pix-promo-card-note{display:block;margin-top:.35rem;font-size:.95em;font-weight:700;line-height:1.25}";
+    document.head.appendChild(s);
+  }
+
+  function handleAtual(){
+    const m=location.pathname.match(/\/products\/([^/?]+)/);
+    return m?decodeURIComponent(m[1]):null;
+  }
+
+  function handleLink(a){
+    try{const m=new URL(a.href,location.origin).pathname.match(/\/products\/([^/?]+)/);return m?decodeURIComponent(m[1]):null;}
+    catch{return null;}
+  }
+
+  function varianteForm(form){
+    return form?.querySelector('input[name="id"]:checked')?.value||
+      form?.querySelector('select[name="id"]')?.value||
+      form?.querySelector('input[name="id"]:not([type="radio"])')?.value||"";
+  }
+
+  function visivel(el){
+    if(!(el instanceof HTMLElement))return false;
+    const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+    return r.width>0&&r.height>0&&s.display!=="none"&&s.visibility!=="hidden"&&Number(s.opacity)!==0;
+  }
+
+  function digitos(v){return String(v||"").replace(/\D/g,"");}
+
+  function variante(p,vid){
+    return p?.variants?.find(v=>String(v.id)===String(vid))||p?.variants?.[0]||null;
+  }
+
+  function esperado(p,vid){
+    const v=variante(p,vid),n=Number(v?.price);
+    return Number.isFinite(n)?String(Math.round(n)):"";
+  }
+
+  function escopoProduto(form){
+    if(!form)return document.querySelector("main")||document.body;
+    let e=form;
+    for(let i=0;i<7&&e?.parentElement;i++,e=e.parentElement){
+      const p=e.parentElement;
+      if(p.matches("section,.shopify-section,main")&&p.querySelector('form[action*="/cart/add"]'))return p;
+    }
+    return form.closest("main")||document.querySelector("main")||document.body;
+  }
+
+  function score(el,valor,ref){
+    if(!visivel(el))return-1;
+    const t=(el.innerText||el.textContent||"").trim();
+    if(!t||t.length>180||!digitos(t).includes(valor))return-1;
+    let s=0;
+    const marca=`${el.id||""} ${typeof el.className==="string"?el.className:""} ${[...el.attributes].map(a=>a.name).join(" ")}`;
+    if(/price|pre[cÃƒÆ’Ã‚Â§]o|money|amount|cost/i.test(marca))s+=8;
+    if(el.children.length<=5)s+=4;
+    if(t.length<80)s+=3;
+    if(["SPAN","S","DEL","INS","P","DIV"].includes(el.tagName))s+=2;
+    if(ref){
+      const a=el.getBoundingClientRect(),b=ref.getBoundingClientRect();
+      if(a.bottom<=b.top+40)s+=3;
+      s-=Math.min(Math.abs(a.top-b.top)/500,3);
+    }
+    if(el.closest("dialog,[role=dialog],[aria-hidden=true]"))s-=20;
+    return s;
+  }
+
+  function alvoPreco(scope,valor,ref){
+    if(!scope||!valor)return null;
+    const seletores='[data-product-price],[data-price],[itemprop="price"],[class*="price" i],[id*="price" i],[class*="money" i],[class*="amount" i]';
+    let candidatos=[...scope.querySelectorAll(seletores)];
+    if(!candidatos.some(e=>score(e,valor,ref)>=0)){
+      candidatos=[...scope.querySelectorAll("span,s,del,ins,p,div")].filter(e=>e.children.length<=6);
+    }
+    candidatos=candidatos.map(e=>({e,s:score(e,valor,ref)})).filter(x=>x.s>=0).sort((a,b)=>b.s-a.s);
+    if(!candidatos.length)return null;
+    let e=candidatos[0].e;
+    for(let i=0;i<3;i++){
+      const p=e.parentElement;
+      if(!p||p===scope||!scope.contains(p)||!visivel(p))break;
+      const t=(p.innerText||"").trim();
+      if(!t||t.length>180||!digitos(t).includes(valor)||p.querySelector("button,input,select,textarea"))break;
+      const marca=`${p.id||""} ${typeof p.className==="string"?p.className:""}`;
+      if(/price|pre[cÃƒÆ’Ã‚Â§]o|money|amount|cost/i.test(marca)||p.children.length<=4)e=p;else break;
+    }
+    return e;
+  }
+
+  async function paginaProduto(){
+    const h=handleAtual();
+    if(!h)return;
+    const p=await produto(h);
+    if(!p)return;
+    const forms=[...document.querySelectorAll('form[action*="/cart/add"]')].filter(visivel);
+    const form=forms[0]||document.querySelector('form[action*="/cart/add"]');
+    const vid=varianteForm(form)||p.variants?.[0]?.id||"";
+    const lista=await promocoes([p.id],[vid]);
+    const pr=ativa(lista,p.id,vid);
+    let aviso=document.querySelector("[data-pix-promo-product-price]");
+    if(!pr){aviso?.remove();return;}
+    const alvo=alvoPreco(escopoProduto(form),esperado(p,vid),form);
+    if(!alvo&&!form)return;
+    if(!aviso){
+      aviso=document.createElement("div");
+      aviso.className="pix-promo-price-note";
+      aviso.dataset.pixPromoProductPrice="true";
+    }
+    if(alvo){
+      if(aviso.previousElementSibling!==alvo)alvo.insertAdjacentElement("afterend",aviso);
+    }else if(form&&aviso.nextElementSibling!==form){
+      form.insertAdjacentElement("beforebegin",aviso);
+    }
+    const t=texto(pr);if(aviso.textContent!==t)aviso.textContent=t;
+  }
+
+  function cardDoLink(a){
+    const padrao=a.closest(".card-wrapper,.card,.product-card,.product-item,.product-grid-item,[data-product-card]");
+    if(padrao)return padrao;
+    let e=a;
+    for(let i=0;i<6&&e?.parentElement;i++,e=e.parentElement){
+      const p=e.parentElement;
+      if(!p||p===document.body)break;
+      const links=p.querySelectorAll('a[href*="/products/"]');
+      const img=p.querySelector("img");
+      const r=p.getBoundingClientRect();
+      if(img&&links.length<=4&&r.width>80&&r.height>80&&r.width<900&&r.height<1200)return p;
+    }
+    return null;
+  }
+
+  async function cards(){
+    const pares=[],vistos=new Set();
+    document.querySelectorAll('a[href*="/products/"]').forEach(a=>{
+      const h=handleLink(a),c=cardDoLink(a);
+      if(!h||!c||vistos.has(c))return;vistos.add(c);pares.push({h,c});
+    });
+    if(!pares.length)return;
+    const handles=[...new Set(pares.map(x=>x.h))].slice(0,40);
+    const produtos=(await Promise.all(handles.map(produto))).filter(Boolean);
+    const mapa=new Map(produtos.map(p=>[p.handle,p]));
+    const pids=produtos.map(p=>p.id);
+    const vids=produtos.filter(p=>p.variants?.length===1).map(p=>p.variants[0].id);
+    const lista=await promocoes(pids,vids);
+    pares.forEach(({h,c})=>{
+      const p=mapa.get(h);if(!p)return;
+      const vid=p.variants?.length===1?p.variants[0].id:"";
+      const pr=ativa(lista,p.id,vid);
+      let aviso=c.querySelector("[data-pix-promo-card-price]");
+      if(!pr){aviso?.remove();return;}
+      const alvo=alvoPreco(c,esperado(p,vid),null);
+      if(!alvo)return;
+      if(!aviso){
+        aviso=document.createElement("div");
+        aviso.className="pix-promo-card-note";
+        aviso.dataset.pixPromoCardPrice="true";
+      }
+
+      if(alvo instanceof HTMLElement){
+        alvo.style.setProperty("margin-bottom","0","important");
+        alvo.style.setProperty("padding-bottom","0","important");
+      }
+
+      aviso.style.setProperty("margin","3px 0 0 0","important");
+      aviso.style.setProperty("padding","0","important");
+      aviso.style.setProperty("line-height","1.2","important");
+
+      if(aviso.previousElementSibling!==alvo){
+        alvo.insertAdjacentElement("afterend",aviso);
+      }
+
+      const t=texto(pr);
+      if(aviso.textContent!==t)aviso.textContent=t;
+    });
+  }
+
+  async function atualizar(){
+    css();
+    try{await paginaProduto();}catch(e){console.error("[PreÃƒÆ’Ã‚Â§os por Pagamento] Vitrine produto:",e);}
+    try{await cards();}catch(e){console.error("[PreÃƒÆ’Ã‚Â§os por Pagamento] Vitrine cards:",e);}
+  }
+
+  function agendar(){clearTimeout(timer);timer=setTimeout(atualizar,180);}
+  document.addEventListener("change",e=>{if(e.target instanceof Element&&e.target.closest('form[action*="/cart/add"]'))agendar();},true);
+  new MutationObserver(agendar).observe(document.documentElement,{childList:true,subtree:true});
+  atualizar();
+})();
+
+
+</script>
+
+
+<!-- PIXMAIS_CART_INLINE -->
+<script>
+console.log("[Preços por Pagamento] Extensão Pix carregada.");
+document.documentElement.setAttribute("data-pix-promo-app", "active");
+const PIX_ROOT = window.Shopify?.routes?.root || "/";
+let contextoCheckout = { tipo: "cart" };
+let timerBuyNow;
+let produtoAtualCache;
+async function jsonFetch(url, options = {}) {
+  const resposta = await fetch(url, {
+    cache: "no-store",
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...(options.headers || {}),
+    },
+  });
+  if (!resposta.ok) {
+    throw new Error(`${url} respondeu ${resposta.status}`);
+  }
+  return resposta.json();
+}
+async function buscarCarrinho() {
+  return jsonFetch(`${PIX_ROOT}cart.js`);
+}
+function pixId(v){
+  const s=String(v||"");
+  return s.includes("/")?s.slice(s.lastIndexOf("/")+1):s;
+}
+
+function pixDia(v){
+  return v?String(v).slice(0,10):"";
+}
+
+async function buscarPromocoes(productIds=[],variantIds=[]){
+  const ps=new Set(productIds.map(pixId).filter(Boolean));
+  const vs=new Set(variantIds.map(pixId).filter(Boolean));
+
+  if(!ps.size&&!vs.size)return[];
+
+  const hoje=window.PixMaisShopDate||new Date().toISOString().slice(0,10);
+  const cfg=window.PixMaisConfig||{};
+  const lista=[];
+
+  const add=(p,g={})=>{
+    if(!p||Number(p.pixPriceCents)<=0)return;
+
+    const ini=pixDia(p.startsAt||g.startsAt);
+    const fim=pixDia(p.endsAt||g.endsAt);
+
+    if((ini&&hoje<ini)||(fim&&hoje>fim))return;
+
+    const t=p.targetType==="VARIANT"?"VARIANT":"PRODUCT";
+    const r=pixId(p.resourceId);
+    const pid=t==="VARIANT"?pixId(p.parentProductId):r;
+    const vid=t==="VARIANT"?r:"";
+
+    if((pid&&ps.has(pid))||(vid&&vs.has(vid))){
+      lista.push({
+        ...p,
+        targetType:t,
+        resourceId:r,
+        productId:pid,
+        variantId:vid
+      });
+    }
+  };
+
+  (cfg.standalonePromotions||[]).forEach(p=>add(p));
+  (cfg.campaigns||[]).forEach(g=>(g.promotions||[]).forEach(p=>add(p,g)));
+
+  return lista;
+}
+function promocaoAplicavel(promocoes, productId, variantId) {
+  const pid = String(productId || "");
+  const vid = String(variantId || "");
+  return (
+    promocoes.find(
+      (p) =>
+        p.targetType === "VARIANT" &&
+        String(p.variantId || p.resourceId) === vid,
+    ) ||
+    promocoes.find(
+      (p) =>
+        p.targetType === "PRODUCT" &&
+        String(p.productId || p.resourceId) === pid,
+    ) ||
+    null
+  );
+}
+async function verificarCarrinhoPix() {
+  try {
+    const carrinho = await buscarCarrinho();
+    const productIds = carrinho.items.map((item) => item.product_id);
+    const variantIds = carrinho.items.map((item) => item.variant_id);
+    const promocoes = await buscarPromocoes(productIds, variantIds);
+    const promotionalItems = carrinho.items
+      .map((item) => ({
+        item,
+        promotion: promocaoAplicavel(
+          promocoes,
+          item.product_id,
+          item.variant_id,
+        ),
+      }))
+      .filter((linha) => linha.promotion);
+    window.PixPromo = {
+      cart: carrinho,
+      promotions: promocoes,
+      promotionalItems,
+      hasPromotion: promotionalItems.length > 0,
+      refresh: verificarCarrinhoPix,
+    };
+    if (promotionalItems.length) {
+      document.documentElement.setAttribute("data-pix-promo-cart", "true");
+    } else {
+      document.documentElement.removeAttribute("data-pix-promo-cart");
+    }
+    console.log("[Preços por Pagamento] Estado do carrinho:", window.PixPromo);
+    return window.PixPromo;
+  } catch (erro) {
+    console.error("[Preços por Pagamento] Erro ao verificar carrinho:", erro);
+    return null;
+  }
+}
+async function definirModoPagamento(modo) {
+  return jsonFetch(`${PIX_ROOT}cart/update.js`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ attributes: { pix_promo_mode: modo } }),
+  });
+}
+async function continuarCheckout(modo) {
+  if (contextoCheckout.tipo === "buy-now") {
+    const params = new URLSearchParams();
+    params.set("attributes[pix_promo_mode]", modo);
+    window.location.href = `${PIX_ROOT}cart/${contextoCheckout.variantId}:${contextoCheckout.quantity}?${params}`;
+    return;
+  }
+  await definirModoPagamento(modo);
+  window.location.href = `${PIX_ROOT}checkout`;
+}
+function removerModal() {
+  document.getElementById("pix-promo-modal")?.remove();
+}
+function criarModal() {
+  if (document.getElementById("pix-promo-modal")) return;
+  const overlay = document.createElement("div");
+  overlay.id = "pix-promo-modal";
+  overlay.innerHTML = `
+    <div class="pix-promo-modal-box">
+      <button type="button" class="pix-promo-fechar" aria-label="Fechar">×</button>
+      <h2>Escolha como pagar</h2>
+      <p>Alguns produtos do seu carrinho têm preço especial no Pix. No cartão, esses produtos voltam ao valor normal.</p>
+      <div class="pix-promo-acoes">
+        <button type="button" class="pix-promo-pix">Continuar com Pix</button>
+        <button type="button" class="pix-promo-normal">Continuar com cartão</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector(".pix-promo-fechar")?.addEventListener("click", removerModal);
+  overlay.querySelector(".pix-promo-pix")?.addEventListener("click", () => continuarCheckout("pix"));
+  overlay.querySelector(".pix-promo-normal")?.addEventListener("click", () => continuarCheckout("normal"));
+}
+function ehCheckout(elemento) {
+  if (!(elemento instanceof Element)) return null;
+  return elemento.closest(
+    'button[name="checkout"],input[name="checkout"],button[id*="checkout" i],a[href="/checkout"],a[href$="/checkout"],a[href*="/checkout?"]',
+  );
+}
+async function interceptarCheckout(evento) {
+  const botao = ehCheckout(evento.target);
+  if (!botao) return;
+  evento.preventDefault();
+  evento.stopPropagation();
+  evento.stopImmediatePropagation();
+  const estado = await verificarCarrinhoPix();
+  if (!estado?.hasPromotion) {
+    window.location.href = `${PIX_ROOT}checkout`;
+    return;
+  }
+  contextoCheckout = { tipo: "cart" };
+  criarModal();
+}
+document.addEventListener("click", interceptarCheckout, true);
+function controleVariante(form) {
+  return (
+    form.querySelector('input[name="id"]:checked') ||
+    form.querySelector('select[name="id"]') ||
+    form.querySelector('input[name="id"]:not([type="radio"])')
+  );
+}
+function handleProdutoAtual() {
+  const match = window.location.pathname.match(/\/products\/([^/?]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+async function resolverProdutoAtual() {
+  if (produtoAtualCache) return produtoAtualCache;
+  const metaId = window.meta?.product?.id;
+  if (metaId) {
+    produtoAtualCache = { id: String(metaId) };
+    return produtoAtualCache;
+  }
+  const handle = handleProdutoAtual();
+  if (!handle) return null;
+  try {
+    produtoAtualCache = await jsonFetch(`${PIX_ROOT}products/${handle}.js`);
+    return produtoAtualCache;
+  } catch (erro) {
+    console.error("[Preços por Pagamento] Não foi possível resolver o produto atual:", erro);
+    return null;
+  }
+}
+async function dadosFormularioProduto(form) {
+  const produtoAtual = await resolverProdutoAtual();
+  const productId =
+    form.querySelector('input[name="product-id"]')?.value ||
+    produtoAtual?.id ||
+    "";
+  const variantId = controleVariante(form)?.value || "";
+  let quantity = Number(form.querySelector('[name="quantity"]')?.value || 1);
+  if (!Number.isInteger(quantity) || quantity < 1) quantity = 1;
+  return {
+    productId: String(productId),
+    variantId: String(variantId),
+    quantity,
+  };
+}
+function removerBuyNowCustom(container) {
+  container.style.display = "";
+  container.parentElement?.querySelector(":scope > .pix-promo-buy-now")?.remove();
+}
+async function atualizarBuyNow(container) {
+  const form = container.closest('form[action*="/cart/add"]');
+  if (!form) return;
+  const atual = await dadosFormularioProduto(form);
+  if (!atual.productId || !atual.variantId) return;
+  try {
+    const promocoes = await buscarPromocoes([atual.productId], [atual.variantId]);
+    const promocao = promocaoAplicavel(promocoes, atual.productId, atual.variantId);
+    if (!promocao) {
+      removerBuyNowCustom(container);
+      return;
+    }
+    const botaoOriginal =
+      container.querySelector("button") ||
+      container.querySelector('[role="button"]');
+
+    const estiloOriginal = botaoOriginal
+      ? window.getComputedStyle(botaoOriginal)
+      : null;
+
+    container.style.display = "none";
+
+    let botao = container.parentElement?.querySelector(":scope > .pix-promo-buy-now");
+    if (!botao) {
+      botao = document.createElement("button");
+      botao.type = "button";
+      botao.className = "pix-promo-buy-now";
+      botao.textContent =
+        botaoOriginal?.textContent?.trim() ||
+        "Comprar agora";
+
+      if (estiloOriginal) {
+        botao.style.backgroundColor = estiloOriginal.backgroundColor;
+        botao.style.color = estiloOriginal.color;
+        botao.style.border = estiloOriginal.border;
+        botao.style.borderRadius = estiloOriginal.borderRadius;
+        botao.style.fontFamily = estiloOriginal.fontFamily;
+        botao.style.fontSize = estiloOriginal.fontSize;
+        botao.style.fontWeight = estiloOriginal.fontWeight;
+        botao.style.letterSpacing = estiloOriginal.letterSpacing;
+        botao.style.textTransform = estiloOriginal.textTransform;
+        botao.style.minHeight =
+          estiloOriginal.minHeight !== "0px"
+            ? estiloOriginal.minHeight
+            : estiloOriginal.height;
+      }
+      container.insertAdjacentElement("afterend", botao);
+      botao.addEventListener("click", async () => {
+        const dados = await dadosFormularioProduto(form);
+        const lista = await buscarPromocoes([dados.productId], [dados.variantId]);
+        const ativa = promocaoAplicavel(lista, dados.productId, dados.variantId);
+        if (!ativa) {
+          removerBuyNowCustom(container);
+          return;
+        }
+        contextoCheckout = {
+          tipo: "buy-now",
+          variantId: dados.variantId,
+          quantity: dados.quantity,
+        };
+        criarModal();
+      });
+    }
+    if (form.dataset.pixPromoListener !== "true") {
+      form.dataset.pixPromoListener = "true";
+      form.addEventListener("change", () => {
+        clearTimeout(timerBuyNow);
+        timerBuyNow = setTimeout(() => atualizarBuyNow(container), 120);
+      });
+    }
+  } catch (erro) {
+    console.error("[Preços por Pagamento] Erro no Buy it now:", erro);
+  }
+}
+function prepararBuyNow() {
+  document
+    .querySelectorAll(".shopify-payment-button")
+    .forEach((container) => atualizarBuyNow(container));
+}
+let timerObserver;
+new MutationObserver(() => {
+  clearTimeout(timerObserver);
+  timerObserver = setTimeout(prepararBuyNow, 150);
+}).observe(document.documentElement, { childList: true, subtree: true });
+verificarCarrinhoPix();
+prepararBuyNow();
+
+
+
+</script>
+{% schema %}
+{
+  "name": "Promoção Pix",
+  "target": "body",
+  "stylesheet": "pix-promo.css",
+  "settings": []
+}
+{% endschema %}

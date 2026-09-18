@@ -1,0 +1,80 @@
+query CartInput {
+  shop {
+    localTime {
+      date
+    }
+  }
+
+  cart {
+    pixPromoMode: attribute(key: "pix_promo_mode") {
+      value
+    }
+
+    lines {
+      id
+      quantity
+
+      cost {
+        amountPerQuantity {
+          amount
+        }
+      }
+
+      merchandise {
+        __typename
+
+        ... on ProductVariant {
+          id
+
+          variantPixPrice: metafield(
+            namespace: "$app"
+            key: "pix_price_cents"
+          ) {
+            value
+          }
+
+          variantStartsAt: metafield(
+            namespace: "$app"
+            key: "pix_promo_starts_at"
+          ) {
+            value
+          }
+
+          variantEndsAt: metafield(
+            namespace: "$app"
+            key: "pix_promo_ends_at"
+          ) {
+            value
+          }
+
+          product {
+            productPixPrice: metafield(
+              namespace: "$app"
+              key: "pix_price_cents"
+            ) {
+              value
+            }
+
+            productStartsAt: metafield(
+              namespace: "$app"
+              key: "pix_promo_starts_at"
+            ) {
+              value
+            }
+
+            productEndsAt: metafield(
+              namespace: "$app"
+              key: "pix_promo_ends_at"
+            ) {
+              value
+            }
+          }
+        }
+      }
+    }
+  }
+
+  discount {
+    discountClasses
+  }
+}

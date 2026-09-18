@@ -1,0 +1,20 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "237a7625237066375ec9aff2cd8c974d"
+application_url = "https://pixmais-manoel-coelho.vercel.app"
+embedded = true
+name = "PixMais - Manoel Coelho"
+
+[webhooks]
+api_version = "2026-10"
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "write_discounts,write_payment_customizations,write_products"
+
+[auth]
+redirect_urls = [ "https://pixmais-manoel-coelho.vercel.app/auth/callback" ]
+
+[build]
+include_config_on_deploy = true
+automatically_update_urls_on_dev = true

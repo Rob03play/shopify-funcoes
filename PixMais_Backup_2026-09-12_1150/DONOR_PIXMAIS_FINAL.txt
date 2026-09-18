@@ -1,0 +1,2094 @@
+﻿
+===== C:\Users\Site-Loja\pre-os-por-pagamento\extensions\pixmais-home\src\AppHome.jsx =====
+import {render} from 'preact';
+import {LocationProvider, ErrorBoundary, Router, Route} from 'preact-iso';
+
+import HomePage from './pages/HomePage.jsx';
+import NotFoundPage from './pages/NotFoundPage.jsx';
+
+export default async () => {
+  render(<App />, document.body);
+};
+
+function CampanhasRoute() {
+  return <HomePage initialTab="campanhas" />;
+}
+
+function AvulsasRoute() {
+  return <HomePage initialTab="avulsas" />;
+}
+
+function App() {
+  return (
+    <LocationProvider>
+      <s-app-nav>
+        <s-link href="/">PreÃ§os</s-link>
+      </s-app-nav>
+
+      <ErrorBoundary>
+        <Router>
+          <Route path="/" component={CampanhasRoute} />
+          <Route path="/campanhas" component={CampanhasRoute} />
+          <Route path="/campanhas/:id" component={CampanhasRoute} />
+          <Route path="/promocoes" component={CampanhasRoute} />
+          <Route path="/avulsas" component={AvulsasRoute} />
+          <Route path="/settings" component={CampanhasRoute} />
+          <Route default component={NotFoundPage} />
+        </Router>
+      </ErrorBoundary>
+    </LocationProvider>
+  );
+}
+
+
+===== C:\Users\Site-Loja\pre-os-por-pagamento\extensions\pixmais-home\src\lib\pixmais.js =====
+export const CONFIG_NAMESPACE = 'pixmais';
+export const CONFIG_KEY = 'config_v1';
+
+export const EMPTY_CONFIG = {
+  version: 1,
+  campaigns: [],
+  standalonePromotions: [],
+};
+
+const DISCOUNT_FUNCTION_HANDLE = 'pix-price-discount';
+const PAYMENT_FUNCTION_HANDLE = 'pix-payment-control';
+
+let infrastructurePromise = null;
+
+export async function ensurePixMaisInfrastructure() {
+  if (!infrastructurePromise) {
+    infrastructurePromise = ensurePixMaisInfrastructureOnce().catch((error) => {
+      infrastructurePromise = null;
+      throw error;
+    });
+  }
+
+  return infrastructurePromise;
+}
+
+async function ensurePixMaisInfrastructureOnce() {
+  const result = await shopify.query(`
+    query PixMaisInfrastructureCheck {
+      shopifyFunctions(first: 50) {
+        nodes {
+          id
+          handle
+          apiType
+        }
+      }
+
+      discountNodes(first: 100) {
+        edges {
+          node {
+            discount {
+              ... on DiscountAutomaticApp {
+                discountId
+                title
+                status
+                appDiscountType {
+                  functionId
+                }
+              }
+            }
+          }
+        }
+      }
+
+      paymentCustomizations(first: 100) {
+        nodes {
+          id
+          title
+          enabled
+          shopifyFunction {
+            id
+            handle
+          }
+        }
+      }
+    }
+  `);
+
+  throwGraphQLErrors(result);
+
+  const functions = result.data?.shopifyFunctions?.nodes || [];
+  const discountFunction = functions.find(
+    (item) => item.handle === DISCOUNT_FUNCTION_HANDLE,
+  );
+  const paymentFunction = functions.find(
+    (item) => item.handle === PAYMENT_FUNCTION_HANDLE,
+  );
+
+  if (!discountFunction) {
+    throw new Error('A funÃ§Ã£o de desconto do PixMais nÃ£o estÃ¡ disponÃ­vel nesta instalaÃ§Ã£o.');
+  }
+
+  if (!paymentFunction) {
+    throw new Error('A funÃ§Ã£o de pagamento do PixMais nÃ£o estÃ¡ disponÃ­vel nesta instalaÃ§Ã£o.');
+  }
+
+  const discounts = (result.data?.discountNodes?.edges || [])
+    .map((edge) => edge?.node?.discount)
+    .filter(Boolean);
+
+  const hasDiscount = discounts.some(
+    (discount) =>
+      discount?.appDiscountType?.functionId === discountFunction.id,
+  );
+
+  const paymentCustomizations =
+    result.data?.paymentCustomizations?.nodes || [];
+
+  const hasPaymentCustomization = paymentCustomizations.some(
+    (customization) =>
+      customization?.shopifyFunction?.handle === PAYMENT_FUNCTION_HANDLE,
+  );
+
+  if (!hasDiscount) {
+    const createDiscount = await shopify.query(
+      `
+        mutation PixMaisCreateDiscount(
+          $automaticAppDiscount: DiscountAutomaticAppInput!
+        ) {
+          discountAutomaticAppCreate(
+            automaticAppDiscount: $automaticAppDiscount
+          ) {
+            automaticAppDiscount {
+              discountId
+              title
+              status
+            }
+            userErrors {
+              field
+              message
+              code
+            }
+          }
+        }
+      `,
+      {
+        variables: {
+          automaticAppDiscount: {
+            title: 'PreÃ§o especial no Pix',
+            functionHandle: DISCOUNT_FUNCTION_HANDLE,
+            discountClasses: ['PRODUCT'],
+            appliesOnOneTimePurchase: true,
+            appliesOnSubscription: true,
+            startsAt: new Date().toISOString(),
+            combinesWith: {
+              orderDiscounts: false,
+              productDiscounts: false,
+              shippingDiscounts: false,
+            },
+          },
+        },
+      },
+    );
+
+    throwGraphQLErrors(createDiscount);
+    throwUserErrors(
+      createDiscount.data?.discountAutomaticAppCreate?.userErrors,
+    );
+  }
+
+  if (!hasPaymentCustomization) {
+    const createPaymentCustomization = await shopify.query(
+      `
+        mutation PixMaisCreatePaymentCustomization(
+          $paymentCustomization: PaymentCustomizationInput!
+        ) {
+          paymentCustomizationCreate(
+            paymentCustomization: $paymentCustomization
+          ) {
+            paymentCustomization {
+              id
+              title
+              enabled
+            }
+            userErrors {
+              field
+              message
+              code
+            }
+          }
+        }
+      `,
+      {
+        variables: {
+          paymentCustomization: {
+            title: 'Controle de pagamento Pix',
+            enabled: true,
+            functionHandle: PAYMENT_FUNCTION_HANDLE,
+            metafields: [
+              {
+                namespace: '$app',
+                key: 'configuration',
+                type: 'json',
+                value: JSON.stringify({
+                  pixMethodNameContains: ['pix'],
+                }),
+              },
+            ],
+          },
+        },
+      },
+    );
+
+    throwGraphQLErrors(createPaymentCustomization);
+    throwUserErrors(
+      createPaymentCustomization.data?.paymentCustomizationCreate?.userErrors,
+    );
+  }
+
+  return {
+    discountReady: true,
+    paymentCustomizationReady: true,
+  };
+}
+
+export async function loadPixMais() {
+  await ensurePixMaisInfrastructure();
+
+  const result = await shopify.query(`
+    query PixMaisLoad {
+      shop {
+        name
+        ianaTimezone
+      }
+      currentAppInstallation {
+        id
+        metafield(namespace: "${CONFIG_NAMESPACE}", key: "${CONFIG_KEY}") {
+          value
+        }
+      }
+    }
+  `);
+
+  throwGraphQLErrors(result);
+
+  const installation = result.data?.currentAppInstallation;
+  const raw = installation?.metafield?.value;
+
+  let config = {...EMPTY_CONFIG};
+
+  if (raw) {
+    try {
+      config = normalizeConfig(JSON.parse(raw));
+    } catch {
+      config = {...EMPTY_CONFIG};
+    }
+  }
+
+  return {
+    shopName: result.data?.shop?.name || '',
+    timeZone: result.data?.shop?.ianaTimezone || 'UTC',
+    installationId: installation?.id || '',
+    config,
+    configExists: Boolean(raw),
+  };
+}
+
+export async function savePixMaisConfig(installationId, config) {
+  if (!installationId) {
+    throw new Error('InstalaÃ§Ã£o do PixMais nÃ£o encontrada.');
+  }
+
+  const result = await shopify.query(
+    `
+      mutation PixMaisSaveConfig($metafields: [MetafieldsSetInput!]!) {
+        metafieldsSet(metafields: $metafields) {
+          metafields { id }
+          userErrors { field message code }
+        }
+      }
+    `,
+    {
+      variables: {
+        metafields: [
+          {
+            ownerId: installationId,
+            namespace: CONFIG_NAMESPACE,
+            key: CONFIG_KEY,
+            type: 'json',
+            value: JSON.stringify(config),
+          },
+        ],
+      },
+    },
+  );
+
+  throwGraphQLErrors(result);
+  throwUserErrors(result.data?.metafieldsSet?.userErrors);
+}
+
+export async function pickPromotionTargets() {
+  const result = await shopify.resourcePicker({
+    type: 'product',
+    action: 'add',
+    multiple: true,
+    filter: {
+      variants: true,
+      draft: false,
+      archived: false,
+    },
+  });
+
+  if (!result?.length) return [];
+  return resourcePickerToTargets(result);
+}
+
+export async function validatePixPrice(resourceId, pixPriceCents) {
+  const result = await shopify.query(
+    `
+      query PixMaisNormalPrice($id: ID!) {
+        node(id: $id) {
+          __typename
+
+          ... on Product {
+            priceRangeV2 {
+              minVariantPrice {
+                amount
+                currencyCode
+              }
+            }
+          }
+
+          ... on ProductVariant {
+            price
+            product {
+              priceRangeV2 {
+                minVariantPrice {
+                  currencyCode
+                }
+              }
+            }
+          }
+        }
+      }
+    `,
+    {variables: {id: resourceId}},
+  );
+
+  throwGraphQLErrors(result);
+
+  const node = result.data?.node;
+
+  if (!node) {
+    throw new Error('NÃ£o foi possÃ­vel identificar o produto.');
+  }
+
+  let normalCents = 0;
+  let targetType = 'PRODUCT';
+
+  if (node.__typename === 'ProductVariant') {
+    normalCents = Math.round(Number(node.price) * 100);
+    targetType = 'VARIANT';
+  } else if (node.__typename === 'Product') {
+    normalCents = Math.round(
+      Number(node.priceRangeV2?.minVariantPrice?.amount || 0) * 100,
+    );
+  }
+
+  if (!Number.isFinite(normalCents) || normalCents <= 0) {
+    throw new Error('NÃ£o foi possÃ­vel identificar o preÃ§o normal.');
+  }
+
+  if (pixPriceCents >= normalCents) {
+    throw new Error(
+      targetType === 'VARIANT'
+        ? 'O preÃ§o Pix precisa ser menor que o preÃ§o normal desta variaÃ§Ã£o.'
+        : 'O preÃ§o Pix precisa ser menor que o menor preÃ§o normal das variaÃ§Ãµes do produto.',
+    );
+  }
+
+  return normalCents;
+}
+
+
+export async function syncCampaignMetafields(promotions, startsAtIso, endsAtIso) {
+  const metafields = [];
+
+  for (const promotion of promotions) {
+    const pixPriceCents = Number(promotion.pixPriceCents);
+
+    if (!Number.isFinite(pixPriceCents) || pixPriceCents <= 0) continue;
+
+    metafields.push(
+      {
+        ownerId: promotion.resourceId,
+        namespace: '$app',
+        key: 'pix_price_cents',
+        type: 'number_integer',
+        value: String(pixPriceCents),
+      },
+      {
+        ownerId: promotion.resourceId,
+        namespace: '$app',
+        key: 'pix_promo_starts_at',
+        type: 'date_time',
+        value: startsAtIso,
+      },
+    );
+
+    if (endsAtIso) {
+      metafields.push({
+        ownerId: promotion.resourceId,
+        namespace: '$app',
+        key: 'pix_promo_ends_at',
+        type: 'date_time',
+        value: endsAtIso,
+      });
+    }
+  }
+
+  if (metafields.length) {
+    const result = await shopify.query(
+      `
+        mutation PixMaisSyncCampaign($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            metafields { id }
+            userErrors { field message code }
+          }
+        }
+      `,
+      {variables: {metafields}},
+    );
+
+    throwGraphQLErrors(result);
+    throwUserErrors(result.data?.metafieldsSet?.userErrors);
+  }
+
+  if (!endsAtIso) {
+    const owners = promotions
+      .filter((promotion) => Number(promotion.pixPriceCents) > 0)
+      .map((promotion) => promotion.resourceId);
+
+    if (owners.length) {
+      const result = await shopify.query(
+        `
+          mutation PixMaisDeleteCampaignEnds(
+            $metafields: [MetafieldIdentifierInput!]!
+          ) {
+            metafieldsDelete(metafields: $metafields) {
+              deletedMetafields { key }
+              userErrors { field message }
+            }
+          }
+        `,
+        {
+          variables: {
+            metafields: owners.map((ownerId) => ({
+              ownerId,
+              namespace: '$app',
+              key: 'pix_promo_ends_at',
+            })),
+          },
+        },
+      );
+
+      throwGraphQLErrors(result);
+      throwUserErrors(result.data?.metafieldsDelete?.userErrors);
+    }
+  }
+}
+
+export async function syncPromotionMetafields(
+  ownerId,
+  pixPriceCents,
+  startsAtIso,
+  endsAtIso,
+) {
+  const metafields = [
+    {
+      ownerId,
+      namespace: '$app',
+      key: 'pix_price_cents',
+      type: 'number_integer',
+      value: String(pixPriceCents),
+    },
+    {
+      ownerId,
+      namespace: '$app',
+      key: 'pix_promo_starts_at',
+      type: 'date_time',
+      value: startsAtIso,
+    },
+  ];
+
+  if (endsAtIso) {
+    metafields.push({
+      ownerId,
+      namespace: '$app',
+      key: 'pix_promo_ends_at',
+      type: 'date_time',
+      value: endsAtIso,
+    });
+  }
+
+  const result = await shopify.query(
+    `
+      mutation PixMaisSyncMetafields($metafields: [MetafieldsSetInput!]!) {
+        metafieldsSet(metafields: $metafields) {
+          metafields { id }
+          userErrors { field message code }
+        }
+      }
+    `,
+    {variables: {metafields}},
+  );
+
+  throwGraphQLErrors(result);
+  throwUserErrors(result.data?.metafieldsSet?.userErrors);
+
+  if (!endsAtIso) {
+    await deletePromotionMetafields(ownerId, ['pix_promo_ends_at']);
+  }
+}
+
+export async function removePromotionMetafields(ownerId) {
+  await deletePromotionMetafields(ownerId, [
+    'pix_price_cents',
+    'pix_promo_starts_at',
+    'pix_promo_ends_at',
+  ]);
+}
+
+async function deletePromotionMetafields(ownerId, keys) {
+  const result = await shopify.query(
+    `
+      mutation PixMaisDeleteMetafields(
+        $metafields: [MetafieldIdentifierInput!]!
+      ) {
+        metafieldsDelete(metafields: $metafields) {
+          deletedMetafields { key }
+          userErrors { field message }
+        }
+      }
+    `,
+    {
+      variables: {
+        metafields: keys.map((key) => ({
+          ownerId,
+          namespace: '$app',
+          key,
+        })),
+      },
+    },
+  );
+
+  throwGraphQLErrors(result);
+  throwUserErrors(result.data?.metafieldsDelete?.userErrors);
+}
+
+export function normalizeConfig(value) {
+  return {
+    version: 1,
+    campaigns: Array.isArray(value?.campaigns)
+      ? value.campaigns.map((campaign) => ({
+          id: String(campaign.id || ''),
+          name: String(campaign.name || 'Campanha'),
+          startsAt: campaign.startsAt || '',
+          endsAt: campaign.endsAt || null,
+          promotions: Array.isArray(campaign.promotions)
+            ? campaign.promotions
+            : [],
+        }))
+      : [],
+    standalonePromotions: Array.isArray(value?.standalonePromotions)
+      ? value.standalonePromotions
+      : [],
+  };
+}
+
+export function cloneConfig(config) {
+  return {
+    version: 1,
+    campaigns: config.campaigns.map((campaign) => ({
+      ...campaign,
+      promotions: [...campaign.promotions],
+    })),
+    standalonePromotions: [...config.standalonePromotions],
+  };
+}
+
+export function findResource(config, resourceId) {
+  const id = String(resourceId);
+
+  const standalone = config.standalonePromotions.find(
+    (item) => String(item.resourceId) === id,
+  );
+
+  if (standalone) {
+    return {location: 'standalone', item: standalone};
+  }
+
+  for (const campaign of config.campaigns) {
+    const item = campaign.promotions.find(
+      (promotion) => String(promotion.resourceId) === id,
+    );
+
+    if (item) {
+      return {
+        location: `campaign:${campaign.id}`,
+        item,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function stripResource(config, resourceId) {
+  const id = String(resourceId);
+
+  return {
+    ...config,
+    standalonePromotions: config.standalonePromotions.filter(
+      (item) => String(item.resourceId) !== id,
+    ),
+    campaigns: config.campaigns.map((campaign) => ({
+      ...campaign,
+      promotions: campaign.promotions.filter(
+        (item) => String(item.resourceId) !== id,
+      ),
+    })),
+  };
+}
+
+export function targetLabel(promotion) {
+  return promotion.targetType === 'VARIANT'
+    ? `VariaÃ§Ã£o: ${promotion.variantTitle || 'VariaÃ§Ã£o'}`
+    : 'Produto inteiro';
+}
+
+export function campaignStatus(campaign, today) {
+  if (campaign.startsAt && today < campaign.startsAt) {
+    return {label: 'Agendada', tone: 'info'};
+  }
+
+  if (campaign.endsAt && today > campaign.endsAt) {
+    return {label: 'Encerrada', tone: 'neutral'};
+  }
+
+  return {label: 'Ativa', tone: 'success'};
+}
+
+export function campaignPeriod(campaign) {
+  const start = campaign.startsAt || 'Hoje';
+  const end = campaign.endsAt || 'Sem data final';
+  return `${formatDate(start)} â†’ ${formatDate(end)}`;
+}
+
+export function promotionPeriod(promotion) {
+  const start = promotion.startsAt || 'Hoje';
+  const end = promotion.endsAt || 'Sem data final';
+  return `${formatDate(start)} â†’ ${formatDate(end)}`;
+}
+
+export function todayInTimeZone(timeZone) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timeZone || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+
+  const map = Object.fromEntries(
+    parts.map((part) => [part.type, part.value]),
+  );
+
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+export function moneyToCents(value) {
+  if (typeof value !== 'string') return null;
+
+  let text = value.trim().replace(/\s/g, '');
+  if (!text) return null;
+
+  text = text.replace(/[^\d,.-]/g, '');
+
+  if (text.includes(',')) {
+    text = text.replace(/\./g, '').replace(',', '.');
+  }
+
+  const number = Number(text);
+
+  if (!Number.isFinite(number) || number <= 0) {
+    return null;
+  }
+
+  return Math.round(number * 100);
+}
+
+export function centsToMoney(value) {
+  if (value === null || value === undefined) return '';
+  return (Number(value) / 100).toFixed(2);
+}
+
+export function inputValue(event) {
+  const target = event?.target;
+  return target && 'value' in target ? String(target.value) : '';
+}
+
+export function messageOf(error, fallback) {
+  return error instanceof Error && error.message
+    ? error.message
+    : fallback;
+}
+
+export function formatDate(value) {
+  if (!value || value === 'Hoje' || value === 'Sem data final') {
+    return value;
+  }
+
+  const [year, month, day] = String(value).slice(0, 10).split('-');
+
+  if (!year || !month || !day) {
+    return value;
+  }
+
+  return `${day}/${month}/${year}`;
+}
+
+function resourcePickerToTargets(result) {
+  const targets = [];
+
+  for (const product of result) {
+    const variants = Array.isArray(product.variants)
+      ? product.variants
+      : [];
+
+    const totalVariants =
+      typeof product.totalVariants === 'number'
+        ? product.totalVariants
+        : variants.length;
+
+    const wholeProduct =
+      product.hasOnlyDefaultVariant === true ||
+      variants.length === 0 ||
+      (totalVariants > 0 && variants.length >= totalVariants);
+
+    if (wholeProduct) {
+      targets.push({
+        resourceId: product.id,
+        targetType: 'PRODUCT',
+        parentProductId: null,
+        productTitle: product.title || 'Produto',
+        variantTitle: null,
+        pixPriceCents: null,
+        startsAt: null,
+        endsAt: null,
+      });
+
+      continue;
+    }
+
+    for (const variant of variants) {
+      targets.push({
+        resourceId: variant.id,
+        targetType: 'VARIANT',
+        parentProductId: product.id,
+        productTitle: product.title || 'Produto',
+        variantTitle:
+          variant.title ||
+          variant.displayName ||
+          'VariaÃ§Ã£o',
+        pixPriceCents: null,
+        startsAt: null,
+        endsAt: null,
+      });
+    }
+  }
+
+  return targets;
+}
+
+function throwGraphQLErrors(result) {
+  if (result?.errors?.length) {
+    throw new Error(
+      result.errors[0]?.message || 'Erro na API da Shopify.',
+    );
+  }
+}
+
+function throwUserErrors(errors) {
+  if (errors?.length) {
+    throw new Error(
+      errors[0]?.message || 'A Shopify recusou a alteraÃ§Ã£o.',
+    );
+  }
+}
+
+
+===== C:\Users\Site-Loja\pre-os-por-pagamento\extensions\pixmais-home\src\pages\CampaignsPage.jsx =====
+import {useEffect, useState} from 'preact/hooks';
+
+import {
+  campaignPeriod,
+  campaignStatus,
+  inputValue,
+  loadPixMais,
+  messageOf,
+  savePixMaisConfig,
+  todayInTimeZone,
+} from '../lib/pixmais.js';
+
+export default function CampaignsPage() {
+  const [installationId, setInstallationId] = useState('');
+  const [timeZone, setTimeZone] = useState('UTC');
+  const [config, setConfig] = useState({
+    version: 1,
+    campaigns: [],
+    standalonePromotions: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  async function load() {
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await loadPixMais();
+      setInstallationId(data.installationId);
+      setTimeZone(data.timeZone);
+      setConfig(data.config);
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel carregar as campanhas.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function createCampaign(form) {
+    const name = String(form.name || '').trim();
+
+    if (!name) {
+      throw new Error('Informe o nome da campanha.');
+    }
+
+    const startsAt = form.startsAt || todayInTimeZone(timeZone);
+    const endsAt = form.endsAt || null;
+
+    if (endsAt && endsAt < startsAt) {
+      throw new Error('A data final nÃ£o pode ser menor que a data inicial.');
+    }
+
+    const campaign = {
+      id: `${Date.now()}-${Math.floor(Math.random() * 1000000)}`,
+      name,
+      startsAt,
+      endsAt,
+      promotions: [],
+    };
+
+    const nextConfig = {
+      ...config,
+      campaigns: [campaign, ...config.campaigns],
+    };
+
+    await savePixMaisConfig(installationId, nextConfig);
+    setConfig(nextConfig);
+    shopify.toast.show('Campanha criada.');
+
+    document
+      .getElementById('pixmais-new-campaign')
+      ?.hideOverlay();
+  }
+
+  const today = todayInTimeZone(timeZone);
+
+  return (
+    <s-page heading="Campanhas">
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        commandFor="pixmais-new-campaign"
+        command="--show"
+      >
+        Nova campanha
+      </s-button>
+
+      {error && (
+        <s-section>
+          <s-banner tone="critical">{error}</s-banner>
+        </s-section>
+      )}
+
+      <s-section>
+        <s-stack gap="small">
+          <s-heading>Campanhas de preÃ§o Pix</s-heading>
+          <s-paragraph>
+            Agrupe produtos que compartilham o mesmo perÃ­odo promocional.
+          </s-paragraph>
+        </s-stack>
+      </s-section>
+
+      <s-section
+        heading={`Campanhas (${config.campaigns.length})`}
+        padding="none"
+      >
+        {loading ? (
+          <s-box padding="base">
+            <s-paragraph>Carregando...</s-paragraph>
+          </s-box>
+        ) : config.campaigns.length === 0 ? (
+          <s-box padding="base">
+            <s-stack gap="small">
+              <s-heading>Nenhuma campanha criada</s-heading>
+              <s-paragraph>
+                Crie uma campanha para agrupar produtos com a mesma data de inÃ­cio e fim.
+              </s-paragraph>
+            </s-stack>
+          </s-box>
+        ) : (
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Campanha</s-table-header>
+              <s-table-header listSlot="inline">Status</s-table-header>
+              <s-table-header listSlot="secondary">PerÃ­odo</s-table-header>
+              <s-table-header listSlot="labeled" format="numeric">
+                Produtos
+              </s-table-header>
+              <s-table-header listSlot="labeled">AÃ§Ãµes</s-table-header>
+            </s-table-header-row>
+
+            <s-table-body>
+              {config.campaigns.map((campaign) => {
+                const status = campaignStatus(campaign, today);
+
+                return (
+                  <s-table-row key={campaign.id}>
+                    <s-table-cell>
+                      <s-text type="strong">{campaign.name}</s-text>
+                    </s-table-cell>
+
+                    <s-table-cell>
+                      <s-badge tone={status.tone}>{status.label}</s-badge>
+                    </s-table-cell>
+
+                    <s-table-cell>
+                      {campaignPeriod(campaign)}
+                    </s-table-cell>
+
+                    <s-table-cell>
+                      {campaign.promotions.length}
+                    </s-table-cell>
+
+                    <s-table-cell>
+                      <s-button href={`/campanhas/${campaign.id}`}>
+                        Gerenciar
+                      </s-button>
+                    </s-table-cell>
+                  </s-table-row>
+                );
+              })}
+            </s-table-body>
+          </s-table>
+        )}
+      </s-section>
+
+      <NewCampaignModal
+        timeZone={timeZone}
+        onCreate={createCampaign}
+      />
+    </s-page>
+  );
+}
+
+function NewCampaignModal({timeZone, onCreate}) {
+  const [name, setName] = useState('');
+  const [startsAt, setStartsAt] = useState('');
+  const [endsAt, setEndsAt] = useState('');
+  const [status, setStatus] = useState('idle');
+  const [error, setError] = useState('');
+
+  async function create() {
+    setStatus('saving');
+    setError('');
+
+    try {
+      await onCreate({name, startsAt, endsAt});
+      setName('');
+      setStartsAt('');
+      setEndsAt('');
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel criar a campanha.'));
+    } finally {
+      setStatus('idle');
+    }
+  }
+
+  return (
+    <s-modal
+      id="pixmais-new-campaign"
+      heading="Nova campanha"
+      size="base"
+    >
+      <s-stack gap="base">
+        <s-text-field
+          label="Nome da campanha"
+          value={name}
+          disabled={status !== 'idle'}
+          onInput={(event) => setName(inputValue(event))}
+        />
+
+        <s-grid gridTemplateColumns="1fr 1fr" gap="base">
+          <s-date-field
+            label="InÃ­cio"
+            value={startsAt}
+            disabled={status !== 'idle'}
+            onInput={(event) => setStartsAt(inputValue(event))}
+          />
+
+          <s-date-field
+            label="Fim (opcional)"
+            value={endsAt}
+            disabled={status !== 'idle'}
+            onInput={(event) => setEndsAt(inputValue(event))}
+          />
+        </s-grid>
+
+        <s-paragraph>
+          InÃ­cio vazio = hoje ({todayInTimeZone(timeZone)}). O fim Ã© opcional.
+        </s-paragraph>
+
+        {error && <s-banner tone="critical">{error}</s-banner>}
+      </s-stack>
+
+      <s-button
+        slot="secondary-actions"
+        commandFor="pixmais-new-campaign"
+        command="--hide"
+        disabled={status !== 'idle'}
+      >
+        Cancelar
+      </s-button>
+
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        loading={status === 'saving'}
+        disabled={status !== 'idle'}
+        onClick={create}
+      >
+        Criar campanha
+      </s-button>
+    </s-modal>
+  );
+}
+
+
+===== C:\Users\Site-Loja\pre-os-por-pagamento\extensions\pixmais-home\src\pages\CampaignDetailPage.jsx =====
+import {useEffect, useState} from 'preact/hooks';
+import {useRoute} from 'preact-iso';
+
+import {
+  campaignPeriod,
+  campaignStatus,
+  centsToMoney,
+  cloneConfig,
+  findResource,
+  inputValue,
+  loadPixMais,
+  messageOf,
+  moneyToCents,
+  pickPromotionTargets,
+  removePromotionMetafields,
+  savePixMaisConfig,
+  stripResource,
+  syncPromotionMetafields,
+  targetLabel,
+  todayInTimeZone,
+  validatePixPrice,
+} from '../lib/pixmais.js';
+
+export default function CampaignDetailPage() {
+  const {params} = useRoute();
+  const campaignId = params?.id || '';
+
+  const [installationId, setInstallationId] = useState('');
+  const [timeZone, setTimeZone] = useState('UTC');
+  const [config, setConfig] = useState({
+    version: 1,
+    campaigns: [],
+    standalonePromotions: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    load();
+  }, [campaignId]);
+
+  async function load() {
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await loadPixMais();
+      setInstallationId(data.installationId);
+      setTimeZone(data.timeZone);
+      setConfig(data.config);
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel carregar a campanha.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const campaign = config.campaigns.find(
+    (item) => String(item.id) === String(campaignId),
+  );
+
+  async function updateCampaign(form) {
+    const name = String(form.name || '').trim();
+
+    if (!name) {
+      throw new Error('Informe o nome da campanha.');
+    }
+
+    const startsAt = form.startsAt || todayInTimeZone(timeZone);
+    const endsAt = form.endsAt || null;
+
+    if (endsAt && endsAt < startsAt) {
+      throw new Error('A data final nÃ£o pode ser menor que a data inicial.');
+    }
+
+    for (const promotion of campaign.promotions) {
+      if (Number(promotion.pixPriceCents) > 0) {
+        await syncPromotionMetafields(
+          promotion.resourceId,
+          promotion.pixPriceCents,
+          `${startsAt}T00:00:00.000Z`,
+          endsAt ? `${endsAt}T23:59:59.999Z` : null,
+        );
+      }
+    }
+
+    const nextConfig = {
+      ...config,
+      campaigns: config.campaigns.map((item) =>
+        String(item.id) === String(campaignId)
+          ? {...item, name, startsAt, endsAt}
+          : item,
+      ),
+    };
+
+    await savePixMaisConfig(installationId, nextConfig);
+    setConfig(nextConfig);
+    shopify.toast.show('Campanha atualizada.');
+
+    document
+      .getElementById('pixmais-edit-campaign')
+      ?.hideOverlay();
+  }
+
+  async function deleteCampaign() {
+    setBusy(true);
+    setError('');
+
+    try {
+      for (const promotion of campaign.promotions) {
+        if (Number(promotion.pixPriceCents) > 0) {
+          await removePromotionMetafields(promotion.resourceId);
+        }
+      }
+
+      const nextConfig = {
+        ...config,
+        campaigns: config.campaigns.filter(
+          (item) => String(item.id) !== String(campaignId),
+        ),
+      };
+
+      await savePixMaisConfig(installationId, nextConfig);
+      shopify.toast.show('Campanha excluÃ­da.');
+      shopify.navigation.navigate('/campanhas');
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel excluir a campanha.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addProducts() {
+    setError('');
+
+    try {
+      const targets = await pickPromotionTargets();
+      if (!targets.length) return;
+
+      setBusy(true);
+      let nextConfig = cloneConfig(config);
+
+      for (const target of targets) {
+        const existing = findResource(nextConfig, target.resourceId);
+
+        if (
+          existing &&
+          existing.location !== `campaign:${campaignId}` &&
+          Number(existing.item.pixPriceCents) > 0
+        ) {
+          await removePromotionMetafields(target.resourceId);
+        }
+
+        const preserved =
+          existing?.location === `campaign:${campaignId}`
+            ? existing.item
+            : target;
+
+        nextConfig = stripResource(nextConfig, target.resourceId);
+
+        nextConfig = {
+          ...nextConfig,
+          campaigns: nextConfig.campaigns.map((item) =>
+            String(item.id) === String(campaignId)
+              ? {
+                  ...item,
+                  promotions: [...item.promotions, preserved],
+                }
+              : item,
+          ),
+        };
+      }
+
+      await savePixMaisConfig(installationId, nextConfig);
+      setConfig(nextConfig);
+      shopify.toast.show('Produtos adicionados Ã  campanha.');
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel adicionar os produtos.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveProductPrice(resourceId, priceText) {
+    const pixPriceCents = moneyToCents(priceText);
+
+    if (pixPriceCents === null) {
+      throw new Error('Informe um preÃ§o Pix vÃ¡lido.');
+    }
+
+    await validatePixPrice(resourceId, pixPriceCents);
+
+    await syncPromotionMetafields(
+      resourceId,
+      pixPriceCents,
+      `${campaign.startsAt}T00:00:00.000Z`,
+      campaign.endsAt ? `${campaign.endsAt}T23:59:59.999Z` : null,
+    );
+
+    const nextConfig = {
+      ...config,
+      campaigns: config.campaigns.map((item) =>
+        String(item.id) === String(campaignId)
+          ? {
+              ...item,
+              promotions: item.promotions.map((promotion) =>
+                String(promotion.resourceId) === String(resourceId)
+                  ? {...promotion, pixPriceCents}
+                  : promotion,
+              ),
+            }
+          : item,
+      ),
+    };
+
+    await savePixMaisConfig(installationId, nextConfig);
+    setConfig(nextConfig);
+    shopify.toast.show('PreÃ§o Pix salvo.');
+  }
+
+  async function removeProduct(resourceId) {
+    await removePromotionMetafields(resourceId);
+
+    const nextConfig = {
+      ...config,
+      campaigns: config.campaigns.map((item) =>
+        String(item.id) === String(campaignId)
+          ? {
+              ...item,
+              promotions: item.promotions.filter(
+                (promotion) =>
+                  String(promotion.resourceId) !== String(resourceId),
+              ),
+            }
+          : item,
+      ),
+    };
+
+    await savePixMaisConfig(installationId, nextConfig);
+    setConfig(nextConfig);
+    shopify.toast.show('Produto removido da campanha.');
+  }
+
+  if (loading) {
+    return (
+      <s-page heading="Campanha">
+        <s-section>
+          <s-paragraph>Carregando...</s-paragraph>
+        </s-section>
+      </s-page>
+    );
+  }
+
+  if (!campaign) {
+    return (
+      <s-page heading="Campanha nÃ£o encontrada">
+        <s-section>
+          <s-stack gap="base">
+            <s-paragraph>
+              Esta campanha nÃ£o existe mais.
+            </s-paragraph>
+            <s-button href="/campanhas">Voltar para campanhas</s-button>
+          </s-stack>
+        </s-section>
+      </s-page>
+    );
+  }
+
+  const status = campaignStatus(
+    campaign,
+    todayInTimeZone(timeZone),
+  );
+
+  return (
+    <s-page heading={campaign.name}>
+      <s-button slot="secondary-action" href="/campanhas">
+        Voltar
+      </s-button>
+
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        loading={busy}
+        disabled={busy}
+        onClick={addProducts}
+      >
+        + Produtos / variaÃ§Ãµes
+      </s-button>
+
+      {error && (
+        <s-section>
+          <s-banner tone="critical">{error}</s-banner>
+        </s-section>
+      )}
+
+      <s-section>
+        <s-grid
+          gridTemplateColumns="1fr auto"
+          gap="base"
+          alignItems="center"
+        >
+          <s-stack gap="small">
+            <s-stack direction="inline" gap="small" alignItems="center">
+              <s-badge tone={status.tone}>{status.label}</s-badge>
+              <s-text type="strong">
+                {campaign.promotions.length} produto(s)
+              </s-text>
+            </s-stack>
+
+            <s-paragraph>{campaignPeriod(campaign)}</s-paragraph>
+          </s-stack>
+
+          <s-stack direction="inline" gap="small">
+            <s-button
+              commandFor="pixmais-edit-campaign"
+              command="--show"
+            >
+              Editar campanha
+            </s-button>
+
+            <s-button
+              tone="critical"
+              variant="tertiary"
+              commandFor="pixmais-delete-campaign"
+              command="--show"
+            >
+              Excluir
+            </s-button>
+          </s-stack>
+        </s-grid>
+      </s-section>
+
+      <s-section
+        heading={`Produtos (${campaign.promotions.length})`}
+        padding="none"
+      >
+        {campaign.promotions.length === 0 ? (
+          <s-box padding="base">
+            <s-stack gap="small">
+              <s-heading>Nenhum produto nesta campanha</s-heading>
+              <s-paragraph>
+                Adicione produtos ou variaÃ§Ãµes e depois defina o preÃ§o Pix.
+              </s-paragraph>
+            </s-stack>
+          </s-box>
+        ) : (
+          <s-stack gap="small" padding="base">
+            {campaign.promotions.map((promotion) => (
+              <CampaignProductRow
+                key={promotion.resourceId}
+                promotion={promotion}
+                onSave={saveProductPrice}
+                onRemove={removeProduct}
+              />
+            ))}
+          </s-stack>
+        )}
+      </s-section>
+
+      <EditCampaignModal
+        campaign={campaign}
+        onSave={updateCampaign}
+      />
+
+      <s-modal
+        id="pixmais-delete-campaign"
+        heading="Excluir campanha?"
+        size="small-100"
+      >
+        <s-paragraph>
+          A campanha "{campaign.name}" e os preÃ§os Pix vinculados a ela serÃ£o removidos.
+        </s-paragraph>
+
+        <s-button
+          slot="secondary-actions"
+          commandFor="pixmais-delete-campaign"
+          command="--hide"
+        >
+          Cancelar
+        </s-button>
+
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          tone="critical"
+          loading={busy}
+          onClick={deleteCampaign}
+        >
+          Excluir campanha
+        </s-button>
+      </s-modal>
+    </s-page>
+  );
+}
+
+function CampaignProductRow({promotion, onSave, onRemove}) {
+  const [price, setPrice] = useState(centsToMoney(promotion.pixPriceCents));
+  const [status, setStatus] = useState('idle');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setPrice(centsToMoney(promotion.pixPriceCents));
+  }, [promotion.pixPriceCents]);
+
+  async function save() {
+    setStatus('saving');
+    setError('');
+
+    try {
+      await onSave(promotion.resourceId, price);
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel salvar o preÃ§o Pix.'));
+    } finally {
+      setStatus('idle');
+    }
+  }
+
+  async function remove() {
+    setStatus('removing');
+    setError('');
+
+    try {
+      await onRemove(promotion.resourceId);
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel remover o produto.'));
+      setStatus('idle');
+    }
+  }
+
+  const locked = status !== 'idle';
+
+  return (
+    <s-box
+      padding="base"
+      borderWidth="small"
+      borderColor="base"
+      borderRadius="base"
+    >
+      <s-stack gap="small">
+        <s-grid
+          gridTemplateColumns="minmax(0,1fr) 220px auto"
+          gap="base"
+          alignItems="end"
+        >
+          <s-stack gap="small">
+            <s-text type="strong">{promotion.productTitle}</s-text>
+            <s-text tone="subdued">{targetLabel(promotion)}</s-text>
+          </s-stack>
+
+          <s-money-field
+            label="PreÃ§o Pix"
+            value={price}
+            min={0.01}
+            disabled={locked}
+            onInput={(event) => setPrice(inputValue(event))}
+          />
+
+          <s-stack direction="inline" gap="small">
+            <s-button
+              variant="primary"
+              loading={status === 'saving'}
+              disabled={locked}
+              onClick={save}
+            >
+              Salvar
+            </s-button>
+
+            <s-button
+              tone="critical"
+              variant="tertiary"
+              loading={status === 'removing'}
+              disabled={locked}
+              onClick={remove}
+            >
+              Remover
+            </s-button>
+          </s-stack>
+        </s-grid>
+
+        {error && <s-banner tone="critical">{error}</s-banner>}
+      </s-stack>
+    </s-box>
+  );
+}
+
+function EditCampaignModal({campaign, onSave}) {
+  const [name, setName] = useState(campaign.name || '');
+  const [startsAt, setStartsAt] = useState(campaign.startsAt || '');
+  const [endsAt, setEndsAt] = useState(campaign.endsAt || '');
+  const [status, setStatus] = useState('idle');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setName(campaign.name || '');
+    setStartsAt(campaign.startsAt || '');
+    setEndsAt(campaign.endsAt || '');
+    setError('');
+  }, [campaign.id, campaign.name, campaign.startsAt, campaign.endsAt]);
+
+  async function save() {
+    setStatus('saving');
+    setError('');
+
+    try {
+      await onSave({name, startsAt, endsAt});
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel salvar a campanha.'));
+    } finally {
+      setStatus('idle');
+    }
+  }
+
+  return (
+    <s-modal
+      id="pixmais-edit-campaign"
+      heading="Editar campanha"
+      size="base"
+    >
+      <s-stack gap="base">
+        <s-text-field
+          label="Nome"
+          value={name}
+          disabled={status !== 'idle'}
+          onInput={(event) => setName(inputValue(event))}
+        />
+
+        <s-grid gridTemplateColumns="1fr 1fr" gap="base">
+          <s-date-field
+            label="InÃ­cio"
+            value={startsAt}
+            disabled={status !== 'idle'}
+            onInput={(event) => setStartsAt(inputValue(event))}
+          />
+
+          <s-date-field
+            label="Fim (opcional)"
+            value={endsAt}
+            disabled={status !== 'idle'}
+            onInput={(event) => setEndsAt(inputValue(event))}
+          />
+        </s-grid>
+
+        {error && <s-banner tone="critical">{error}</s-banner>}
+      </s-stack>
+
+      <s-button
+        slot="secondary-actions"
+        commandFor="pixmais-edit-campaign"
+        command="--hide"
+        disabled={status !== 'idle'}
+      >
+        Cancelar
+      </s-button>
+
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        loading={status === 'saving'}
+        disabled={status !== 'idle'}
+        onClick={save}
+      >
+        Salvar alteraÃ§Ãµes
+      </s-button>
+    </s-modal>
+  );
+}
+
+
+===== C:\Users\Site-Loja\pre-os-por-pagamento\extensions\pixmais-home\src\pages\StandalonePromotionsPage.jsx =====
+import {useEffect, useState} from 'preact/hooks';
+
+import {
+  centsToMoney,
+  cloneConfig,
+  findResource,
+  inputValue,
+  loadPixMais,
+  messageOf,
+  moneyToCents,
+  pickPromotionTargets,
+  promotionPeriod,
+  removePromotionMetafields,
+  savePixMaisConfig,
+  stripResource,
+  syncPromotionMetafields,
+  targetLabel,
+  todayInTimeZone,
+  validatePixPrice,
+} from '../lib/pixmais.js';
+
+export default function StandalonePromotionsPage() {
+  const [installationId, setInstallationId] = useState('');
+  const [timeZone, setTimeZone] = useState('UTC');
+  const [config, setConfig] = useState({
+    version: 1,
+    campaigns: [],
+    standalonePromotions: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  async function load() {
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await loadPixMais();
+      setInstallationId(data.installationId);
+      setTimeZone(data.timeZone);
+      setConfig(data.config);
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel carregar as promoÃ§Ãµes.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function addProducts() {
+    setError('');
+
+    try {
+      const targets = await pickPromotionTargets();
+      if (!targets.length) return;
+
+      setBusy(true);
+      let nextConfig = cloneConfig(config);
+
+      for (const target of targets) {
+        const existing = findResource(nextConfig, target.resourceId);
+
+        if (
+          existing &&
+          existing.location !== 'standalone' &&
+          Number(existing.item.pixPriceCents) > 0
+        ) {
+          await removePromotionMetafields(target.resourceId);
+        }
+
+        const preserved =
+          existing?.location === 'standalone'
+            ? existing.item
+            : target;
+
+        nextConfig = stripResource(nextConfig, target.resourceId);
+
+        nextConfig = {
+          ...nextConfig,
+          standalonePromotions: [
+            ...nextConfig.standalonePromotions,
+            preserved,
+          ],
+        };
+      }
+
+      await savePixMaisConfig(installationId, nextConfig);
+      setConfig(nextConfig);
+      shopify.toast.show('Produtos adicionados Ã s promoÃ§Ãµes avulsas.');
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel adicionar os produtos.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openEditor(resourceId) {
+    setSelectedId(resourceId);
+
+    setTimeout(() => {
+      document
+        .getElementById('pixmais-edit-standalone')
+        ?.showOverlay();
+    }, 0);
+  }
+
+  async function savePromotion(resourceId, form) {
+    const pixPriceCents = moneyToCents(form.pixPrice);
+
+    if (pixPriceCents === null) {
+      throw new Error('Informe um preÃ§o Pix vÃ¡lido.');
+    }
+
+    const startsAt = form.startsAt || todayInTimeZone(timeZone);
+    const endsAt = form.endsAt || null;
+
+    if (endsAt && endsAt < startsAt) {
+      throw new Error('A data final nÃ£o pode ser menor que a data inicial.');
+    }
+
+    await validatePixPrice(resourceId, pixPriceCents);
+
+    await syncPromotionMetafields(
+      resourceId,
+      pixPriceCents,
+      `${startsAt}T00:00:00.000Z`,
+      endsAt ? `${endsAt}T23:59:59.999Z` : null,
+    );
+
+    const nextConfig = {
+      ...config,
+      standalonePromotions: config.standalonePromotions.map((item) =>
+        String(item.resourceId) === String(resourceId)
+          ? {...item, pixPriceCents, startsAt, endsAt}
+          : item,
+      ),
+    };
+
+    await savePixMaisConfig(installationId, nextConfig);
+    setConfig(nextConfig);
+    shopify.toast.show('PromoÃ§Ã£o salva.');
+
+    document
+      .getElementById('pixmais-edit-standalone')
+      ?.hideOverlay();
+  }
+
+  async function removePromotion(resourceId) {
+    setBusy(true);
+    setError('');
+
+    try {
+      await removePromotionMetafields(resourceId);
+
+      const nextConfig = {
+        ...config,
+        standalonePromotions: config.standalonePromotions.filter(
+          (item) => String(item.resourceId) !== String(resourceId),
+        ),
+      };
+
+      await savePixMaisConfig(installationId, nextConfig);
+      setConfig(nextConfig);
+      setSelectedId('');
+      shopify.toast.show('PromoÃ§Ã£o removida.');
+
+      document
+        .getElementById('pixmais-delete-standalone')
+        ?.hideOverlay();
+
+      document
+        .getElementById('pixmais-edit-standalone')
+        ?.hideOverlay();
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel remover a promoÃ§Ã£o.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selectedPromotion = config.standalonePromotions.find(
+    (item) => String(item.resourceId) === String(selectedId),
+  );
+
+  return (
+    <s-page heading="PromoÃ§Ãµes avulsas">
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        loading={busy}
+        disabled={busy}
+        onClick={addProducts}
+      >
+        + Produtos / variaÃ§Ãµes
+      </s-button>
+
+      {error && (
+        <s-section>
+          <s-banner tone="critical">{error}</s-banner>
+        </s-section>
+      )}
+
+      <s-section>
+        <s-stack gap="small">
+          <s-heading>PreÃ§os individuais no Pix</s-heading>
+          <s-paragraph>
+            Use esta Ã¡rea quando cada produto precisa de preÃ§o ou perÃ­odo prÃ³prios.
+          </s-paragraph>
+        </s-stack>
+      </s-section>
+
+      <s-section
+        heading={`PromoÃ§Ãµes (${config.standalonePromotions.length})`}
+        padding="none"
+      >
+        {loading ? (
+          <s-box padding="base">
+            <s-paragraph>Carregando...</s-paragraph>
+          </s-box>
+        ) : config.standalonePromotions.length === 0 ? (
+          <s-box padding="base">
+            <s-stack gap="small">
+              <s-heading>Nenhuma promoÃ§Ã£o avulsa</s-heading>
+              <s-paragraph>
+                Adicione um produto ou uma variaÃ§Ã£o para configurar o preÃ§o Pix.
+              </s-paragraph>
+            </s-stack>
+          </s-box>
+        ) : (
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Produto</s-table-header>
+              <s-table-header listSlot="secondary">AplicaÃ§Ã£o</s-table-header>
+              <s-table-header listSlot="inline" format="currency">
+                PreÃ§o Pix
+              </s-table-header>
+              <s-table-header listSlot="labeled">PerÃ­odo</s-table-header>
+              <s-table-header listSlot="labeled">AÃ§Ãµes</s-table-header>
+            </s-table-header-row>
+
+            <s-table-body>
+              {config.standalonePromotions.map((promotion) => (
+                <s-table-row key={promotion.resourceId}>
+                  <s-table-cell>
+                    <s-text type="strong">{promotion.productTitle}</s-text>
+                  </s-table-cell>
+
+                  <s-table-cell>
+                    {targetLabel(promotion)}
+                  </s-table-cell>
+
+                  <s-table-cell>
+                    {promotion.pixPriceCents
+                      ? centsToMoney(promotion.pixPriceCents)
+                      : 'NÃ£o definido'}
+                  </s-table-cell>
+
+                  <s-table-cell>
+                    {promotionPeriod(promotion)}
+                  </s-table-cell>
+
+                  <s-table-cell>
+                    <s-button onClick={() => openEditor(promotion.resourceId)}>
+                      Editar
+                    </s-button>
+                  </s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
+        )}
+      </s-section>
+
+      {selectedPromotion && (
+        <StandaloneEditModal
+          promotion={selectedPromotion}
+          busy={busy}
+          onSave={savePromotion}
+          onRemove={removePromotion}
+        />
+      )}
+    </s-page>
+  );
+}
+
+function StandaloneEditModal({promotion, busy, onSave, onRemove}) {
+  const [pixPrice, setPixPrice] = useState(
+    centsToMoney(promotion.pixPriceCents),
+  );
+  const [startsAt, setStartsAt] = useState(promotion.startsAt || '');
+  const [endsAt, setEndsAt] = useState(promotion.endsAt || '');
+  const [status, setStatus] = useState('idle');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setPixPrice(centsToMoney(promotion.pixPriceCents));
+    setStartsAt(promotion.startsAt || '');
+    setEndsAt(promotion.endsAt || '');
+    setError('');
+  }, [promotion.resourceId]);
+
+  async function save() {
+    setStatus('saving');
+    setError('');
+
+    try {
+      await onSave(promotion.resourceId, {
+        pixPrice,
+        startsAt,
+        endsAt,
+      });
+    } catch (err) {
+      console.error(err);
+      setError(messageOf(err, 'NÃ£o foi possÃ­vel salvar a promoÃ§Ã£o.'));
+    } finally {
+      setStatus('idle');
+    }
+  }
+
+  const locked = busy || status !== 'idle';
+
+  return (
+    <>
+      <s-modal
+        id="pixmais-edit-standalone"
+        heading={promotion.productTitle}
+        size="base"
+      >
+        <s-stack gap="base">
+          <s-paragraph>{targetLabel(promotion)}</s-paragraph>
+
+          <s-money-field
+            label="PreÃ§o Pix"
+            value={pixPrice}
+            min={0.01}
+            disabled={locked}
+            onInput={(event) => setPixPrice(inputValue(event))}
+          />
+
+          <s-grid gridTemplateColumns="1fr 1fr" gap="base">
+            <s-date-field
+              label="InÃ­cio"
+              value={startsAt}
+              disabled={locked}
+              onInput={(event) => setStartsAt(inputValue(event))}
+            />
+
+            <s-date-field
+              label="Fim (opcional)"
+              value={endsAt}
+              disabled={locked}
+              onInput={(event) => setEndsAt(inputValue(event))}
+            />
+          </s-grid>
+
+          {error && <s-banner tone="critical">{error}</s-banner>}
+        </s-stack>
+
+        <s-button
+          slot="secondary-actions"
+          commandFor="pixmais-edit-standalone"
+          command="--hide"
+          disabled={locked}
+        >
+          Cancelar
+        </s-button>
+
+        <s-button
+          slot="secondary-actions"
+          tone="critical"
+          variant="tertiary"
+          commandFor="pixmais-delete-standalone"
+          command="--show"
+          disabled={locked}
+        >
+          Remover promoÃ§Ã£o
+        </s-button>
+
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          loading={status === 'saving'}
+          disabled={locked}
+          onClick={save}
+        >
+          Salvar alteraÃ§Ãµes
+        </s-button>
+      </s-modal>
+
+      <s-modal
+        id="pixmais-delete-standalone"
+        heading="Remover promoÃ§Ã£o?"
+        size="small-100"
+      >
+        <s-paragraph>
+          O preÃ§o Pix de "{promotion.productTitle}" serÃ¡ removido.
+        </s-paragraph>
+
+        <s-button
+          slot="secondary-actions"
+          commandFor="pixmais-delete-standalone"
+          command="--hide"
+        >
+          Cancelar
+        </s-button>
+
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          tone="critical"
+          loading={busy}
+          onClick={() => onRemove(promotion.resourceId)}
+        >
+          Remover promoÃ§Ã£o
+        </s-button>
+      </s-modal>
+    </>
+  );
+}
+
+

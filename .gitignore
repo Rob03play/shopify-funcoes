@@ -1,0 +1,29 @@
+# Dependencies and generated artifacts
+**/node_modules/
+**/dist/
+**/build/
+**/target/
+**/.cache/
+**/.react-router/
+
+# Local platform metadata
+**/.shopify/
+**/.vercel/
+**/.cursor/
+**/.gemini/
+
+# Environment variables and credentials
+**/.env
+**/.env.*
+!**/.env.example
+
+# Local databases
+**/*.sqlite
+**/*.sqlite-journal
+
+# Logs and editor/OS files
+**/*.log
+**/.DS_Store
+**/.idea/
+**/.vscode/
+
